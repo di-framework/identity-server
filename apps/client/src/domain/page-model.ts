@@ -226,6 +226,6 @@ export type PageModel = ActorFields &
         banner: BannerName | null;
         error: FormErrorName | null;
       }
-    | { page: 'link-confirm'; account: AccountSummary; external: ExternalIdentity; token: string }
+    | { page: 'link-confirm'; account: AccountSummary; external: ExternalIdentity }
     | { page: 'unlink-confirm'; provider: string; issuer: string; subjectHint: string }
   );

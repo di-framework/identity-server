@@ -54,6 +54,7 @@ import type {
 
 /** Passwordless challenge cookie (`WebController.challengeCookie`). */
 export const CHALLENGE_COOKIE = 'gsio_passwordless_challenge';
+const LINK_CONFIRM_PATH = '/account/identity-links/confirm';
 
 type Body<P> = P extends PageModel ? Omit<P, keyof ActorFields> : never;
 type PageBody = Body<PageModel>;
@@ -169,6 +170,11 @@ export class WebApp {
     }
     const publicRoute = this.publicRoute(c, path);
     if (publicRoute) return publicRoute;
+    // #59: nothing in a URL names a pending link, so a query on the confirm page is never read.
+    // It is dropped before sign-in is checked, which keeps it out of the saved request too.
+    if (path === LINK_CONFIRM_PATH && c.method === 'GET' && c.url.search !== '') {
+      return redirect(LINK_CONFIRM_PATH);
+    }
     if (!c.user) return this.loginRequired(c);
     const get = c.method === 'GET';
     if (path === '/') return redirect('/account/identity-links', 302);
@@ -753,12 +759,14 @@ export class WebApp {
         SESSION_ATTRIBUTES.pendingLink,
         result.tokenHash,
       );
-      return redirect('/account/identity-links/confirm');
+      return redirect(LINK_CONFIRM_PATH);
     }
-    if (path === '/account/identity-links/confirm') {
-      const token = (get ? c.url.searchParams.get('token') : c.form.get('token')) || pendingRef;
+    if (path === LINK_CONFIRM_PATH) {
+      // The session that staged the pending link is the only thing that names it (#59): no
+      // token is read from the query or the form, and none is sent to the browser. A GET only
+      // shows the page; the POST, which carries the session's CSRF token, confirms.
       if (get) {
-        const pending = this.flows.pendingFor(token, user.id);
+        const pending = this.flows.pendingFor(pendingRef, user.id);
         if (!pending) {
           return unavailable(
             'This identity link confirmation request is invalid, expired, or bound to another account.',
@@ -766,7 +774,6 @@ export class WebApp {
         }
         return page({
           page: 'link-confirm',
-          token: pending.token,
           account: {
             displayName: user.displayName || user.login,
             login: user.login,
@@ -780,13 +787,13 @@ export class WebApp {
           },
         });
       }
-      const link = await this.flows.confirm(token, user.id);
+      const link = await this.flows.confirm(pendingRef, user.id);
       if (!link) return unavailable('The identity link confirmation is invalid or expired.');
       c.active = await this.sessions.setAttribute(c.active, SESSION_ATTRIBUTES.pendingLink, null);
       return redirect('/account/identity-links?linked=1');
     }
     if (path === '/account/identity-links/cancel' && !get) {
-      this.flows.cancel(c.form.get('token') || pendingRef, user.id);
+      this.flows.cancel(pendingRef, user.id);
       c.active = await this.sessions.setAttribute(c.active, SESSION_ATTRIBUTES.pendingLink, null);
       return redirect('/account/identity-links?canceled=1');
     }

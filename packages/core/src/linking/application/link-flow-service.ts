@@ -22,7 +22,6 @@ import { IdentityProviders } from './identity-providers.ts';
 export const LINK_TTL_MS = 600_000;
 
 export interface PendingLink {
-  token: string;
   userId: string;
   issuer: string;
   subject: string;
@@ -32,11 +31,11 @@ export interface PendingLink {
 }
 
 /**
- * Names a pending link: the raw token a confirm form posts back, or the SHA-256 hex of it that the
- * browser session keeps. Pending links are keyed by that hash, so a session row never holds a
- * token that could complete the link.
+ * Names a pending link by the hash `callback` returned, which the browser session keeps. That is
+ * the only reference there is: the token behind the hash is discarded when the link is staged,
+ * so nothing a browser can put in a URL or a form names a pending link.
  */
-export type PendingLinkRef = string | { tokenHash: string } | null | undefined;
+export type PendingLinkRef = { tokenHash: string } | null | undefined;
 
 export type CallbackResult =
   | { kind: 'pending'; tokenHash: string }
@@ -50,7 +49,8 @@ export const CALLBACK_FAILED =
 /**
  * Explicit, step-up OIDC linking (`IdentityLinkController` start/callback/confirm/cancel and
  * `IdentityLinkService`). `sessionId` is the browser session's stored id. The callback only stages
- * a pending link in memory, as the auth server does; the account owner confirms it.
+ * a pending link in memory, as the auth server does; the account owner confirms it from the
+ * session that staged it. A pending link is single use and lives `LINK_TTL_MS`.
  */
 @Container()
 export class LinkFlowService {
@@ -141,7 +141,12 @@ export class LinkFlowService {
       return { kind: 'error', message: CALLBACK_INCOMPLETE };
     }
     try {
-      const pending = await this.verify(input.userId, input.sessionId, input.state, input.code);
+      const { pending, tokenHash } = await this.verify(
+        input.userId,
+        input.sessionId,
+        input.state,
+        input.code,
+      );
       await this.audit.append({
         action: 'identity_link.callback_validated',
         actor: input.userId,
@@ -149,7 +154,7 @@ export class LinkFlowService {
         correlationId: Hashing.sha256Hex(input.sessionId),
         after: { issuer: pending.issuer, providerName: pending.providerName },
       });
-      return { kind: 'pending', tokenHash: Hashing.sha256Hex(pending.token) };
+      return { kind: 'pending', tokenHash };
     } catch {
       return { kind: 'error', message: CALLBACK_FAILED };
     }
@@ -195,7 +200,9 @@ export class LinkFlowService {
       action: 'identity_link.created',
       actor: userId,
       target: target(link.issuer, link.subject),
-      correlationId: key,
+      // Derived from the session's reference rather than equal to it: audit readers see an id
+      // for this confirmation, never the value a session row held.
+      correlationId: Hashing.sha256Hex(key),
       after: {
         id: link.id,
         issuer: link.issuer,
@@ -216,7 +223,7 @@ export class LinkFlowService {
     sessionId: string,
     state: string,
     code: string,
-  ): Promise<PendingLink> {
+  ): Promise<{ pending: PendingLink; tokenHash: string }> {
     const flow = await this.links.takeFlow(Hashing.sha256Hex(state));
     if (!flow) throw new Error('Invalid, expired, or replayed link state token');
     if (
@@ -236,7 +243,6 @@ export class LinkFlowService {
       throw new Error('This external identity is already linked to another account.');
     }
     const pending: PendingLink = {
-      token: `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll('-', ''),
       userId,
       issuer: flow.issuer,
       subject: identity.subject,
@@ -244,14 +250,15 @@ export class LinkFlowService {
       providerEmail: identity.email,
       expiresAt: this.clock.now() + LINK_TTL_MS,
     };
-    this.pending.set(Hashing.sha256Hex(pending.token), pending);
-    return pending;
+    // The token is hashed and dropped here. It is never stored, returned, or sent to the browser.
+    const tokenHash = Hashing.sha256Hex(Hashing.token());
+    this.pending.set(tokenHash, pending);
+    return { pending, tokenHash };
   }
 }
 
 function pendingKey(ref: PendingLinkRef): string | undefined {
-  if (!ref) return undefined;
-  return typeof ref === 'string' ? Hashing.sha256Hex(ref) : ref.tokenHash || undefined;
+  return ref?.tokenHash || undefined;
 }
 
 /** Audit target `issuer#sha256(subject)`: the subject itself is never written to audit. */

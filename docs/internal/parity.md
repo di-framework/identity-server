@@ -1,6 +1,6 @@
 # Parity: `@di-framework/identity` and GSIO Auth Server
 
-Status date: 2026-10-02.
+Status date: 2026-12-27.
 
 This document records behavioral parity between this repository and the GSIO Auth Server at `/Volumes/safe-vol/workspace/orgs/global-scale-insights-org/auth-server`. It is a tracker. A row changes only when the implementation changes.
 
@@ -143,6 +143,7 @@ These `TODO.md` lines are about this repository's own wiring. Completing them do
 | Privileged client scopes | Deliberate. Auth-server lets an organization owner register or edit a client with `admin:read`, `admin:write`, or `directory:read`, which reach every tenant through the JSON API. This repository refuses those scopes unless the actor is a platform administrator (an owner may keep scopes already granted). HTML client edits also keep omitted fields instead of clearing them. |
 | Concurrency of last-owner, last-admin, and passwordless checks | Deliberate. Membership changes lock the organization row; user archive locks the platform-admin set and owned organizations; passwordless issuance takes a lock on the email and purpose. Auth-server checks and writes without these locks. JSON user invites are mailed after the account commits. |
 | Inactive users and fresh authentication on `/oauth2/authorize` | Deliberate. A session whose user is no longer active gets `access_denied`, and code and refresh exchanges for such a user fail with `invalid_grant` and delete the authorization. `prompt=login` and `max_age` force a new sign-in; `prompt=none` answers `login_required`. |
+| Pending identity link confirmation | Deliberate. Auth-server's confirm page carries the pending-link token in a hidden form field and accepts it as `?token=` on `GET /account/identity-links/confirm`. This repository names the pending link by the browser session alone: the session row keeps a SHA-256 whose token is discarded when the link is staged, the page model and both forms carry no token, `token` is read from neither the query nor the form, and a `GET` with a query is redirected to the bare path before sign-in is checked. Confirm and cancel work only from the session that ran the callback. The `identity_link.created` audit correlation id is a hash of the session's reference, not the reference (#59). |
 | External ID token `iss` | Deliberate. The claim is canonicalized (trailing slash, default port) before it is compared with the configured provider issuer, so providers such as Auth0 that send a trailing slash can link. |
 
 ## Updating this document
