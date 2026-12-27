@@ -21,6 +21,7 @@ import { AdminAccessPolicy } from '../src/admin/domain/admin-access-policy.ts';
 import { AuditEntry, type AuditRepository } from '../src/audit/domain/audit-entry.ts';
 import type { RegisteredClientRepository } from '../src/authorization/domain/models.ts';
 import type { DirectoryRepository } from '../src/directory/domain/directory-repository.ts';
+import { OAuthService } from '../src/oauth/application/oauth-service.ts';
 import { AUDIT, DIRECTORY, REGISTERED_CLIENTS } from '../src/shared/domain/tokens.ts';
 import { PasswordHasher } from '../src/shared/infrastructure/crypto/passwords.ts';
 import { useIsolatedDatabase } from './support/database.ts';
@@ -651,6 +652,87 @@ describe('oauth clients', () => {
       [clientId],
     );
     expect(audit?.target).toBe(`acme:${clientId}`);
+  });
+
+  test('rotating the secret of a public client is refused and changes nothing (#78)', async () => {
+    // A public client (`none`) has no secret. Rotating one is refused, for a client the JSON API
+    // registered for an organization and for the bootstrap CLI client alike, and leaves the row,
+    // its auth method and the audit log as they were.
+    const registered = await useContainer()
+      .resolve(OAuthService)
+      .create({
+        actor: 'test',
+        body: {
+          clientId: 'native-app',
+          organizationSlug: 'acme',
+          tokenEndpointAuthMethod: 'none',
+          redirectUris: ['http://127.0.0.1/callback'],
+        },
+      });
+    expect([registered.status, registered.body]).toEqual([201, { client_id: 'native-app' }]);
+    const registry = useContainer().resolve<RegisteredClientRepository>(REGISTERED_CLIENTS);
+    await registry.insert({
+      clientId: 'bootstrap-cli',
+      clientName: 'bootstrap-cli',
+      secretHash: null,
+      authenticationMethods: ['none'],
+      grantTypes: ['authorization_code', 'refresh_token'],
+      redirectUris: ['http://127.0.0.1/callback'],
+      scopes: ['openid'],
+      settings: { requireProofKey: true, requireAuthorizationConsent: true },
+      organizationSlug: null,
+    });
+    const stored = () =>
+      database.query(
+        `SELECT client_id, client_secret, client_authentication_methods, authorization_grant_types,
+                client_settings
+         FROM oauth2_registered_client WHERE client_id IN ('native-app', 'bootstrap-cli')
+         ORDER BY client_id`,
+      );
+    const rotations = () =>
+      database.first(
+        `SELECT count(*)::int AS count FROM auth_audit_records
+         WHERE action = 'admin.oauth_client.rotate_secret'`,
+      );
+    const before = { rows: await stored(), rotations: await rotations() };
+    expect(before.rows).toMatchObject([
+      { client_id: 'bootstrap-cli', client_secret: null, client_authentication_methods: 'none' },
+      { client_id: 'native-app', client_secret: null, client_authentication_methods: 'none' },
+    ]);
+    // Compared field by field, so a failure here never prints a minted secret.
+    const outcome = async (actor: string, id: string) => {
+      const result = (await clients().rotateSecret(actor, id)) as Record<string, unknown>;
+      return [result.kind, result.status, result.title, result.message, 'value' in result];
+    };
+    const refused = ['error', 409, 'Conflict', 'A public client has no secret.', false];
+    expect(await outcome(world.owner, 'native-app')).toEqual(refused);
+    expect(await outcome(world.admin, 'native-app')).toEqual(refused);
+    expect(await outcome(world.admin, 'bootstrap-cli')).toEqual(refused);
+    // Authorization still comes first: an actor without the capability learns nothing.
+    await denied(clients().rotateSecret(world.member, 'native-app'));
+    await denied(clients().rotateSecret(world.otherOwner, 'native-app'));
+    await denied(clients().rotateSecret(world.owner, 'bootstrap-cli'));
+    expect({ rows: await stored(), rotations: await rotations() }).toEqual(before);
+    // Editing a public client through the HTML admin leaves it public, with no secret.
+    expect(
+      await clients().edit(world.owner, 'native-app', { clientName: 'Native app' }),
+    ).toMatchObject({
+      kind: 'ok',
+      value: { clientName: 'Native app', secretHash: null, authenticationMethods: ['none'] },
+    });
+    expect(await stored()).toEqual(before.rows);
+    // A confidential client still rotates, and keeps its auth method.
+    const confidential = (await clients().register(world.owner, {
+      orgSlug: 'acme',
+      clientName: 'Confidential',
+    })) as { value: { clientId: string; secret: string } };
+    const rotated = (await clients().rotateSecret(world.owner, confidential.value.clientId)) as {
+      value: { secret: string };
+    };
+    expect(rotated.value.secret).not.toBe(confidential.value.secret);
+    expect(await clients().detail(world.owner, confidential.value.clientId)).toMatchObject({
+      value: { authenticationMethods: ['client_secret_basic'] },
+    });
   });
 });
 
