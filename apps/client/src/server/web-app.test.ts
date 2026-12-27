@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { useContainer } from '@di-framework/core/container';
 import type { DirectoryRepository } from '@di-framework/identity/src/directory/domain/directory-repository.ts';
 import type { LinkRepository } from '@di-framework/identity/src/linking/domain/identity-link.ts';
+import { OAuthService } from '@di-framework/identity/src/oauth/application/oauth-service.ts';
 import {
   DIRECTORY,
   IDENTITY_SETTINGS,
@@ -576,6 +577,7 @@ describe('admin pages', () => {
       banner: 'registered',
       secret: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       canModify: true,
+      canRotateSecret: true,
       client: {
         name: 'Portal',
         grantTypes: 'authorization_code, refresh_token',
@@ -655,11 +657,79 @@ describe('admin pages', () => {
     expect(await owner.page(`/admin/oauth-clients/${id}?revoked=1`)).toMatchObject({
       banner: 'revoked',
       canModify: false,
+      canRotateSecret: false,
       client: { status: 'revoked' },
     });
     expect(
       (await owner.post(`/admin/oauth-clients/missing/edit`, { clientName: 'x' })).status,
     ).toBe(404);
+  });
+
+  test('oauth clients: a public client offers no rotation and refuses one (#78)', async () => {
+    const id = 'native-desktop';
+    const created = await useContainer()
+      .resolve(OAuthService)
+      .create({
+        actor: 'test',
+        body: {
+          clientId: id,
+          organizationSlug: 'acme',
+          tokenEndpointAuthMethod: 'none',
+          redirectUris: ['http://127.0.0.1/callback'],
+        },
+      });
+    expect([created.status, created.body]).toEqual([201, { client_id: id }]);
+    const stored = () =>
+      isolated.database.first(
+        `SELECT client_secret, client_authentication_methods, authorization_grant_types,
+                (SELECT count(*)::int FROM auth_audit_records
+                  WHERE action = 'admin.oauth_client.rotate_secret' AND target = ?) AS rotations
+         FROM oauth2_registered_client WHERE client_id = ?`,
+        [`acme:${id}`, id],
+      );
+    const before = await stored();
+    expect(before).toEqual({
+      client_secret: null,
+      client_authentication_methods: 'none',
+      authorization_grant_types: 'authorization_code,refresh_token',
+      rotations: 0,
+    });
+    const owner = await signedIn('owner');
+    // The page keeps edit and revoke, and offers no rotation.
+    expect(await owner.page(`/admin/oauth-clients/${id}`)).toMatchObject({
+      page: 'client',
+      secret: null,
+      canModify: true,
+      canRotateSecret: false,
+      client: { id, status: 'active' },
+    });
+    // A POST sent anyway (a stale page, or by hand) is refused, as HTML and as JSON, and shows
+    // no secret.
+    const refusal = { page: 'error', title: 'Conflict', message: 'A public client has no secret.' };
+    const html = await owner.post(`/admin/oauth-clients/${id}/rotate-secret`);
+    expect(html.status).toBe(409);
+    const model = await owner.embedded(html);
+    expect(model).toMatchObject(refusal);
+    expect('secret' in model).toBe(false);
+    const json = await owner.send('POST', `/admin/oauth-clients/${id}/rotate-secret`, {
+      form: {},
+      json: true,
+    });
+    expect(json.status).toBe(409);
+    const body = (await json.json()) as PageModel;
+    expect(body).toMatchObject(refusal);
+    expect('secret' in body).toBe(false);
+    // Nothing was stored or audited, and the client is still public.
+    expect(await stored()).toEqual(before);
+    // Editing it through the same pages does not make it confidential either.
+    expect(
+      (await owner.post(`/admin/oauth-clients/${id}/edit`, { clientName: 'Desktop' })).status,
+    ).toBe(303);
+    expect(await stored()).toEqual(before);
+    expect(await owner.page(`/admin/oauth-clients/${id}`)).toMatchObject({
+      canRotateSecret: false,
+      client: { name: 'Desktop' },
+    });
   });
 
   test('audit list and detail', async () => {

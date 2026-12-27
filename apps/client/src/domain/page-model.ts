@@ -209,6 +209,8 @@ export type PageModel = ActorFields &
         banner: BannerName | null;
         secret: string | null;
         canModify: boolean;
+        /** False for a revoked client and for a public client, which has no secret. */
+        canRotateSecret: boolean;
       }
     | {
         page: 'audit';

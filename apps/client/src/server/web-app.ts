@@ -13,7 +13,10 @@ import { OrganizationAdminService } from '@di-framework/identity/src/admin/appli
 import { UserAdminService } from '@di-framework/identity/src/admin/application/user-admin.ts';
 import { PLATFORM_ONLY } from '@di-framework/identity/src/admin/domain/admin-access-policy.ts';
 import { AuthorizeService } from '@di-framework/identity/src/authorization/application/authorize-service.ts';
-import type { RegisteredClient } from '@di-framework/identity/src/authorization/domain/models.ts';
+import {
+  type RegisteredClient,
+  usesClientSecret,
+} from '@di-framework/identity/src/authorization/domain/models.ts';
 import type { DirectoryRepository } from '@di-framework/identity/src/directory/domain/directory-repository.ts';
 import type {
   Organization,
@@ -924,6 +927,7 @@ function clientModel(client: RegisteredClient, shown: BannerName | null, secret:
     banner: shown,
     secret,
     canModify: client.revokedAt === null,
+    canRotateSecret: client.revokedAt === null && usesClientSecret(client),
   };
 }
 

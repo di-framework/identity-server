@@ -70,6 +70,12 @@ The token endpoint accepts such a client with `client_id` and a `code_verifier`,
 bootstrap CLI client is accepted; introspection stays confidential-only (RFC 7662). `rotate-secret`
 on a public client is a 409, and `browser` is implied.
 
+The HTML admin (`/admin/oauth-clients/{clientId}`) follows the same rule. The page of a public
+client has no "Rotate secret" control, and `POST /admin/oauth-clients/{clientId}/rotate-secret`
+answers 409 ("A public client has no secret.") without storing or auditing anything. This
+covers the bootstrap CLI client too. The token endpoint auth method does not change after
+registration through either surface.
+
 ## Idempotency
 
 `POST` with an `Idempotency-Key` derives the secret from the key (see

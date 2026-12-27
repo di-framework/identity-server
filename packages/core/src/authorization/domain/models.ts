@@ -33,6 +33,15 @@ export interface RegisteredClient {
   createdAt: number;
 }
 
+/**
+ * Whether the client authenticates with a secret (`client_secret_basic`, `client_secret_post`).
+ * A public client (`none`) never has one: `ClientAuthenticator` refuses a secret sent for it, so
+ * nothing may mint, rotate or show a secret for such a client.
+ */
+export function usesClientSecret(client: Pick<RegisteredClient, 'authenticationMethods'>): boolean {
+  return client.authenticationMethods.some((method) => method.startsWith('client_secret'));
+}
+
 /** A stored token. Only the SHA-256 hex of the value is persisted. */
 export interface StoredToken {
   hash: string;
