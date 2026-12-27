@@ -128,6 +128,7 @@ const messages = {
   clientSecret: 'Client secret',
   secretOnce: 'IMPORTANT: Save your client secret now. It will NEVER be shown again!',
   cannotModify: 'This client has been revoked and cannot be modified.',
+  publicClient: 'This is a public client. It signs in with PKCE and has no secret to rotate.',
   saveMetadata: 'Save metadata',
   rotateSecret: 'Rotate secret',
   revoke: 'Revoke',
