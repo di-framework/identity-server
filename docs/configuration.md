@@ -228,8 +228,20 @@ then does this:
    go. The grants are re-applied on every start, which also covers new tables.
 3. It serves on the service role.
 
-Startup refuses a service role that is the owner, a superuser, or the owner of any table in the
-schema. As the service role, `ALTER TABLE … DISABLE TRIGGER`, `DROP TRIGGER`,
+Startup fails, before granting anything, when:
+
+- `MIGRATION_DATABASE_URL` and `DATABASE_URL` do not reach the same database. The server compares
+  `current_database()` and the cluster system identifier (`pg_control_system()`, which both roles
+  must be able to call, as they can by default). It then takes a transaction-scoped advisory lock
+  as the owner and checks that the service connection sees it held. That last step also refuses a
+  copy restored from a physical backup or snapshot, and a replica, which report the same name and
+  identifier. Both URLs must therefore reach the primary, and the owner URL must support
+  transactions (not a statement-mode pooler).
+- The service role is the owner, a superuser, or the owner of any table in the schema.
+- The service role has `CREATE` on the schema: granted to it, to a role it is a member of, or to
+  `PUBLIC`. The server does not revoke it for you; the error names the statements to run.
+
+As the service role, `ALTER TABLE … DISABLE TRIGGER`, `DROP TRIGGER`,
 `CREATE OR REPLACE FUNCTION` on the trigger functions, `TRUNCATE`, writes to `_migrations`, and
 downgrading or deleting the latch row all fail. A plaintext write to a protected column is refused
 with `IDC01`, also from a session that has created a `pg_temp.identity_column_encryption` shadow
@@ -238,10 +250,11 @@ of these on PostgreSQL 16.
 
 Two caveats about DDL:
 
-- `CREATE TABLE` in `public` fails for the service role only because PostgreSQL 15 and later no
-  longer grant `CREATE` on `public` to `PUBLIC`. On PostgreSQL 14 and earlier, run
-  `REVOKE CREATE ON SCHEMA public FROM PUBLIC;` yourself. The trigger functions do not depend on
-  it, because V20 pins their name resolution.
+- PostgreSQL 14 and earlier grant `CREATE` on `public` to `PUBLIC`, and a database upgraded from
+  one of them keeps that grant. Startup refuses the service role while it has it. Run
+  `REVOKE CREATE ON SCHEMA public FROM PUBLIC;` once, as the owner of the `public` schema or a
+  superuser, and start again. Other roles that create objects in `public` then need their own
+  grant. The trigger functions do not depend on this, because V20 pins their name resolution.
 - The service role can still create temporary tables, since `PUBLIC` has `TEMPORARY` on the
   database by default. Since V20 this does not affect the triggers. To remove it anyway, run
   `REVOKE TEMPORARY ON DATABASE identity FROM PUBLIC;`. The service does not use temporary tables.
