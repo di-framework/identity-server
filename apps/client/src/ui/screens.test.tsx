@@ -369,7 +369,6 @@ describe('identity client screens', () => {
       {
         page: 'link-confirm',
         ...actor,
-        token: 'pending-token',
         account: { displayName: 'Nora North', login: 'nora', email: 'nora@north.example' },
         external: {
           provider: 'google',
@@ -407,6 +406,19 @@ describe('identity client screens', () => {
       }
       if (page.page === 'users' && page.users.length > 0) {
         await user.selectOptions(screen.getByRole('combobox', { name: /Status/ }), 'active');
+      }
+      if (page.page === 'link-confirm') {
+        // #59: both forms post the CSRF field only; the session names the pending link.
+        const forms = [...document.querySelectorAll('form[method="post"]')].filter((form) =>
+          (form.getAttribute('action') ?? '').startsWith('/account/identity-links/'),
+        );
+        expect(forms.map((form) => form.getAttribute('action'))).toEqual([
+          '/account/identity-links/confirm',
+          '/account/identity-links/cancel',
+        ]);
+        for (const form of forms) {
+          expect([...form.querySelectorAll('input')].map((input) => input.name)).toEqual(['_csrf']);
+        }
       }
       if (page.page === 'client') {
         // #78: the rotate control is offered only for a client that has a secret; a public

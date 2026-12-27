@@ -98,9 +98,10 @@ async function linkedViaFlow(userId: string, sessionId = 'session-1') {
   const state = idp.rememberAuthorization(location);
   const result = await flows.callback({ userId, sessionId, state, code: 'code-1' });
   expect(result.kind).toBe('pending');
-  const tokenHash = (result as { tokenHash: string }).tokenHash;
-  const token = flows.pendingFor({ tokenHash }, userId)?.token as string;
-  return { flows, token, subject: idp.subject };
+  // What the browser session keeps: the only reference to the pending link.
+  const ref = { tokenHash: (result as { tokenHash: string }).tokenHash };
+  expect(ref.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+  return { flows, ref, subject: idp.subject };
 }
 
 describe('issuers and providers', () => {
@@ -343,17 +344,36 @@ describe('link flow', () => {
 
   test('confirm writes the link, notifies, and audits; cancel and expiry discard it', async () => {
     const userId = await person();
-    const { flows, token, subject } = await linkedViaFlow(userId);
-    expect(flows.pendingFor(token, crypto.randomUUID())).toBeUndefined();
+    const { flows, ref, subject } = await linkedViaFlow(userId);
+    expect(flows.pendingFor(ref, crypto.randomUUID())).toBeUndefined();
     expect(flows.pendingFor(undefined, userId)).toBeUndefined();
-    expect(flows.pendingFor('missing', userId)).toBeUndefined();
+    expect(flows.pendingFor(null, userId)).toBeUndefined();
+    expect(flows.pendingFor({ tokenHash: 'missing' }, userId)).toBeUndefined();
     expect(await flows.confirm(undefined, userId)).toBeUndefined();
     expect(flows.pendingFor({ tokenHash: '' }, userId)).toBeUndefined();
-    // The browser session keeps only the hash; it names the same pending link as the raw token.
-    expect(flows.pendingFor({ tokenHash: Hashing.sha256Hex(token) }, userId)?.token).toBe(token);
-    const link = await flows.confirm(token, userId);
+    // #59: the pending link holds no token, so there is nothing to send to a browser, and the
+    // hash of the session's reference (what a raw token would be looked up by) names nothing.
+    const pending = flows.pendingFor(ref, userId);
+    expect(Object.keys(pending ?? {}).sort()).toEqual([
+      'expiresAt',
+      'issuer',
+      'providerEmail',
+      'providerName',
+      'subject',
+      'userId',
+    ]);
+    expect(JSON.stringify(pending)).not.toContain(ref.tokenHash);
+    const rehashed = { tokenHash: Hashing.sha256Hex(ref.tokenHash) };
+    expect(flows.pendingFor(rehashed, userId)).toBeUndefined();
+    // A caller that passes a bare string, as a posted token once was, names nothing either.
+    const bare = ref.tokenHash as unknown as { tokenHash: string };
+    expect(flows.pendingFor(bare, userId)).toBeUndefined();
+    expect(await flows.confirm(bare, userId)).toBeUndefined();
+    flows.cancel(bare, userId);
+    expect(flows.pendingFor(ref, userId)).toBeDefined();
+    const link = await flows.confirm(ref, userId);
     expect(link).toMatchObject({ userId, issuer: idp.issuer, subject, providerName: 'acme' });
-    expect(await flows.confirm(token, userId)).toBeUndefined();
+    expect(await flows.confirm(ref, userId)).toBeUndefined();
     const notice = await database.first<{
       status: string;
       recipient_email: string;
@@ -363,11 +383,17 @@ describe('link flow', () => {
       [userId],
     );
     expect(notice).toMatchObject({ status: 'pending', action: 'linked' });
-    const created = await database.first<{ after_metadata: Record<string, string> }>(
-      `SELECT after_metadata FROM auth_audit_records WHERE action = 'identity_link.created' AND actor_client_id = ?`,
+    const created = await database.first<{
+      after_metadata: Record<string, string>;
+      correlation_id: string;
+    }>(
+      `SELECT after_metadata, correlation_id FROM auth_audit_records
+       WHERE action = 'identity_link.created' AND actor_client_id = ?`,
       [userId],
     );
     expect(created?.after_metadata.subject_hint).toBe(Hashing.sha256Hex(subject).slice(0, 16));
+    // The audit row correlates by a hash of the session's reference, not the reference.
+    expect(created?.correlation_id).toBe(Hashing.sha256Hex(ref.tokenHash));
 
     idp.subject = subject;
     const sameUser = idp.rememberAuthorization(
@@ -387,30 +413,27 @@ describe('link flow', () => {
       await flows.callback({ userId: thief, sessionId: 's', state: stolen, code: 'c' }),
     ).toMatchObject({ kind: 'error' });
 
-    const other = await linkedViaFlow(await person());
-    other.flows.cancel(other.token, crypto.randomUUID());
-    expect(
-      other.flows.pendingFor(
-        other.token,
-        (other.flows.pendingFor(other.token, '') ?? { userId: '' }).userId,
-      ),
-    ).toBeUndefined();
+    // Another account cannot cancel it; nor does a lookup for no account find it.
+    const otherOwner = await person();
+    const other = await linkedViaFlow(otherOwner);
+    other.flows.cancel(other.ref, crypto.randomUUID());
+    expect(other.flows.pendingFor(other.ref, '')).toBeUndefined();
+    expect(other.flows.pendingFor(other.ref, otherOwner)).toBeDefined();
     const owner = await person();
     const staged = await linkedViaFlow(owner);
     staged.flows.cancel(undefined, owner);
-    staged.flows.cancel({ tokenHash: Hashing.sha256Hex(staged.token) }, owner);
-    expect(staged.flows.pendingFor(staged.token, owner)).toBeUndefined();
-    const byHash = await linkedViaFlow(owner);
-    expect(
-      await byHash.flows.confirm({ tokenHash: Hashing.sha256Hex(byHash.token) }, owner),
-    ).toMatchObject({ userId: owner });
+    expect(staged.flows.pendingFor(staged.ref, owner)).toBeDefined();
+    staged.flows.cancel(staged.ref, owner);
+    expect(staged.flows.pendingFor(staged.ref, owner)).toBeUndefined();
+    const again = await linkedViaFlow(owner);
+    expect(await again.flows.confirm(again.ref, owner)).toMatchObject({ userId: owner });
 
     const late = await linkedViaFlow(owner);
     clock.advance(LINK_TTL_MS + 1);
-    expect(late.flows.pendingFor(late.token, owner)).toBeUndefined();
+    expect(late.flows.pendingFor(late.ref, owner)).toBeUndefined();
     const lateConfirm = await linkedViaFlow(owner);
     clock.advance(LINK_TTL_MS + 1);
-    expect(await lateConfirm.flows.confirm(lateConfirm.token, owner)).toBeUndefined();
+    expect(await lateConfirm.flows.confirm(lateConfirm.ref, owner)).toBeUndefined();
 
     const raced = await linkedViaFlow(owner);
     await links().insert({
@@ -421,7 +444,7 @@ describe('link flow', () => {
       providerName: 'acme',
       providerEmail: null,
     });
-    expect(await raced.flows.confirm(raced.token, owner)).toBeUndefined();
+    expect(await raced.flows.confirm(raced.ref, owner)).toBeUndefined();
   });
 
   test('a provider issuer that differs from the transaction is rejected', async () => {

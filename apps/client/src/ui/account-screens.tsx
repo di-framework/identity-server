@@ -69,7 +69,6 @@ export function LinkConfirmScreen({ page }: { page: PageOf<'link-confirm'> }) {
       </Grid>
       <Content component="p">{t('providerSignIn')}</Content>
       <PostForm action="/account/identity-links/confirm" csrf={page.csrf}>
-        <input type="hidden" name="token" value={page.token} />
         <ActionGroup>
           <Button type="submit" variant="primary">
             {t('confirmLink')}
@@ -77,7 +76,6 @@ export function LinkConfirmScreen({ page }: { page: PageOf<'link-confirm'> }) {
         </ActionGroup>
       </PostForm>
       <PostForm action="/account/identity-links/cancel" csrf={page.csrf}>
-        <input type="hidden" name="token" value={page.token} />
         <ActionGroup>
           <Button type="submit" variant="link">
             {t('cancel')}
