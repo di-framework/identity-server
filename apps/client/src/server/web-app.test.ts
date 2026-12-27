@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { useContainer } from '@di-framework/core/container';
 import type { DirectoryRepository } from '@di-framework/identity/src/directory/domain/directory-repository.ts';
 import type { LinkRepository } from '@di-framework/identity/src/linking/domain/identity-link.ts';
@@ -682,6 +682,127 @@ describe('admin pages', () => {
 });
 
 describe('linked identities', () => {
+  test('a pending link is named by the session alone: no token in a URL, page, form, redirect, log or audit row (#59)', async () => {
+    const output = (['log', 'info', 'warn', 'error'] as const).map((level) =>
+      spyOn(console, level).mockImplementation(() => undefined),
+    );
+    const linkCount = async () =>
+      (
+        await isolated.database.first<{ count: number }>(
+          'SELECT count(*)::int AS count FROM identity_links WHERE user_id = ?',
+          [ids.owner],
+        )
+      )?.count;
+    const CONFIRM = '/account/identity-links/confirm';
+    const subject = idp.subject;
+    try {
+      const browser = await signedIn('owner');
+      // The same account signed in elsewhere: another session, which staged nothing.
+      const elsewhere = await signedIn('owner');
+      idp.subject = `subject-${crypto.randomUUID()}`;
+      const started = await browser.send('GET', '/account/identity-links/start?provider=acme');
+      const state = idp.rememberAuthorization(started.headers.get('location') ?? '');
+      const callback = await browser.send(
+        'GET',
+        `/account/identity-links/callback?state=${state}&code=abc`,
+      );
+      expect([callback.status, callback.headers.get('location')]).toEqual([303, CONFIRM]);
+      // The only reference to the pending link is the handle in this browser's session row.
+      const handles = [
+        ...(await storedSessionAttributes()).matchAll(
+          /"GSIO_IDENTITY_LINK_PENDING_TOKEN_HASH":"([0-9a-f]{64})"/g,
+        ),
+      ].map((match) => match[1] ?? '');
+      expect(handles).toHaveLength(1);
+      const handle = handles[0] ?? '';
+
+      // The confirm page, as HTML and as JSON, carries nothing that names the pending link.
+      const htmlResponse = await browser.send('GET', CONFIRM);
+      expect(htmlResponse.status).toBe(200);
+      expect(htmlResponse.headers.get('cache-control')).toBe('no-store');
+      const html = await htmlResponse.text();
+      const model = await browser.page(CONFIRM);
+      expect(Object.keys(model).sort()).toEqual([
+        'account',
+        'csrf',
+        'displayName',
+        'external',
+        'page',
+        'signedIn',
+      ]);
+      expect(html).not.toContain('"token"');
+      expect(html).not.toContain(handle);
+      expect(JSON.stringify(model)).not.toContain(handle);
+      // Anything an earlier build put on the page must not work from another session. On a build
+      // that still sends a token to the browser this is that token; here it is the handle.
+      const candidate = (model as { token?: string }).token ?? handle;
+
+      // A GET never confirms, however often a prefetcher or scanner repeats it.
+      for (const json of [false, true, false]) {
+        expect((await browser.send('GET', CONFIRM, { json })).status).toBe(200);
+      }
+      expect(await linkCount()).toBe(0);
+
+      // `?token=` is not read: the browser is sent to the bare path, and the value is not echoed.
+      for (const value of [candidate, handle, 'anything']) {
+        const withToken = await browser.send('GET', `${CONFIRM}?token=${value}&x=${value}`);
+        expect([withToken.status, withToken.headers.get('location')]).toEqual([303, CONFIRM]);
+        expect(await withToken.text()).toBe('');
+      }
+      // That also holds before sign-in, so the URL is never saved as the page to return to.
+      const anonymous = new Browser();
+      const early = await anonymous.send('GET', `${CONFIRM}?token=${candidate}`);
+      expect([early.status, early.headers.get('location')]).toEqual([303, CONFIRM]);
+      expect((await storedSessionAttributes()).split(candidate).length - 1).toBe(
+        candidate === handle ? 1 : 0,
+      );
+      expect((await anonymous.send('GET', CONFIRM)).headers.get('location')).toBe('/login');
+      expect(await linkCount()).toBe(0);
+
+      // Another session of the same account cannot see, confirm or cancel the pending link, even
+      // when it presents the value in the query or the form.
+      expect(await elsewhere.page(CONFIRM, 400)).toMatchObject({ page: 'link-unavailable' });
+      const foreign = await elsewhere.post(CONFIRM, { token: candidate });
+      expect([foreign.status, foreign.headers.get('location')]).toEqual([400, null]);
+      expect(await linkCount()).toBe(0);
+      await elsewhere.post('/account/identity-links/cancel', { token: candidate });
+      expect(await browser.page(CONFIRM)).toMatchObject({ page: 'link-confirm' });
+
+      // The session that staged it confirms with a POST; a posted `token` field is ignored.
+      const confirmed = await browser.post(CONFIRM, { token: 'ignored' });
+      expect([confirmed.status, confirmed.headers.get('location')]).toEqual([
+        303,
+        '/account/identity-links?linked=1',
+      ]);
+      expect(await linkCount()).toBe(1);
+      // Single use: the handle left the session, and a repeat finds nothing.
+      expect(await storedSessionAttributes()).not.toContain(handle);
+      expect((await browser.post(CONFIRM)).status).toBe(400);
+      expect(await linkCount()).toBe(1);
+
+      // The audit trail of the flow never holds the handle.
+      const audit = await isolated.database.query<{ action: string; row: string }>(
+        `SELECT action, row_to_json(a)::text AS row FROM auth_audit_records a
+         WHERE actor_client_id = ? AND action LIKE 'identity_link.%'`,
+        [ids.owner],
+      );
+      expect(audit.map((record) => record.action).sort()).toEqual([
+        'identity_link.callback_validated',
+        'identity_link.created',
+        'identity_link.initiated',
+      ]);
+      for (const record of audit) {
+        expect([record.action, record.row.includes(handle)]).toEqual([record.action, false]);
+        expect([record.action, record.row.includes(candidate)]).toEqual([record.action, false]);
+      }
+      // Nothing was logged at all, so neither was the handle.
+      expect(output.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    } finally {
+      idp.subject = subject;
+      for (const spy of output) spy.mockRestore();
+    }
+  });
+
   test('start, callback, confirm, cancel, and unlink through the account pages', async () => {
     const browser = await signedIn('member');
     expect(await browser.page('/account/identity-links')).toMatchObject({
@@ -709,19 +830,23 @@ describe('linked identities', () => {
     );
     expect(callback.headers.get('location')).toBe('/account/identity-links/confirm');
     const confirm = await browser.page('/account/identity-links/confirm');
-    // #54: the session keeps the SHA-256 of the pending link token, never the token itself.
-    const pendingToken = (confirm as { token: string }).token;
-    const stored = await storedSessionAttributes();
-    expect(stored).not.toContain(pendingToken);
-    expect(stored).toContain(new Bun.CryptoHasher('sha256').update(pendingToken).digest('hex'));
+    // #54, #59: the session keeps a SHA-256 that names the pending link. The token behind it is
+    // kept nowhere, and the page carries neither.
+    expect(await storedSessionAttributes()).toMatch(
+      /"GSIO_IDENTITY_LINK_PENDING_TOKEN_HASH":"[0-9a-f]{64}"/,
+    );
+    expect('token' in confirm).toBe(false);
     expect(confirm).toMatchObject({
       page: 'link-confirm',
       account: { login: 'member', email: 'member@example.com' },
       external: { provider: 'acme', issuer: idp.issuer, providerEmail: 'linked@provider.example' },
     });
-    expect(await browser.page('/account/identity-links/confirm?token=nope', 400)).toMatchObject({
-      page: 'link-unavailable',
-    });
+    // #59: `?token=` is not read; the browser is sent back to the bare page.
+    expect(
+      (await browser.send('GET', '/account/identity-links/confirm?token=nope')).headers.get(
+        'location',
+      ),
+    ).toBe('/account/identity-links/confirm');
     expect((await browser.post('/account/identity-links/confirm')).headers.get('location')).toBe(
       '/account/identity-links?linked=1',
     );
