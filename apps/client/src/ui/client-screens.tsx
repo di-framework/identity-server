@@ -183,6 +183,9 @@ export function ClientScreen({ page }: { page: PageOf<'client'> }) {
       ) : null}
       <PageTitle>{client.name}</PageTitle>
       {!page.canModify ? <Content component="p">{t('cannotModify')}</Content> : null}
+      {page.canModify && !page.canRotateSecret ? (
+        <Content component="p">{t('publicClient')}</Content>
+      ) : null}
       <Details
         label={t('oauthClients')}
         items={[
@@ -233,7 +236,7 @@ export function ClientScreen({ page }: { page: PageOf<'client'> }) {
           </ActionGroup>
         </PostForm>
       ) : null}
-      {page.canModify ? (
+      {page.canRotateSecret ? (
         <PostForm
           action={`${recordPath('/admin/oauth-clients', client.id)}/rotate-secret`}
           csrf={page.csrf}

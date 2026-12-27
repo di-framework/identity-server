@@ -259,6 +259,7 @@ describe('identity client screens', () => {
         banner: 'registered',
         secret: 'secret-value',
         canModify: true,
+        canRotateSecret: true,
         client: {
           id: 'cli_aaaaaaaaaaaaaaaa',
           organizationId: 'o_acme',
@@ -276,6 +277,7 @@ describe('identity client screens', () => {
         banner: 'revoked',
         secret: null,
         canModify: false,
+        canRotateSecret: false,
         client: {
           id: 'cli_bbbbbbbbbbbbbbbb',
           organizationId: 'o_acme',
@@ -284,6 +286,24 @@ describe('identity client screens', () => {
           status: 'revoked',
           redirectUris: 'https://acme.example/old',
           grantTypes: 'authorization_code',
+          scopes: 'openid',
+        },
+      },
+      {
+        page: 'client',
+        ...actor,
+        banner: null,
+        secret: null,
+        canModify: true,
+        canRotateSecret: false,
+        client: {
+          id: 'native-app',
+          organizationId: 'o_acme',
+          organization: 'Acme',
+          name: 'Acme desktop',
+          status: 'active',
+          redirectUris: 'http://127.0.0.1/callback',
+          grantTypes: 'authorization_code, refresh_token',
           scopes: 'openid',
         },
       },
@@ -387,6 +407,20 @@ describe('identity client screens', () => {
       }
       if (page.page === 'users' && page.users.length > 0) {
         await user.selectOptions(screen.getByRole('combobox', { name: /Status/ }), 'active');
+      }
+      if (page.page === 'client') {
+        // #78: the rotate control is offered only for a client that has a secret; a public
+        // client keeps the other controls and says why there is nothing to rotate.
+        const control = (name: string) => screen.queryByRole('button', { name }) !== null;
+        expect(control('Rotate secret')).toBe(page.canRotateSecret);
+        expect(document.querySelector('form[action$="/rotate-secret"]') !== null).toBe(
+          page.canRotateSecret,
+        );
+        expect(control('Save metadata')).toBe(page.canModify);
+        expect(control('Revoke')).toBe(page.canModify);
+        expect(screen.queryByText(/public client/) !== null).toBe(
+          page.canModify && !page.canRotateSecret,
+        );
       }
       if (page.page === 'password' && page.error === 'short') {
         expect(screen.getByText('Enter a password of at least 12 characters.')).toBeTruthy();

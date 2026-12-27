@@ -1,8 +1,9 @@
 import { Component, Container } from '@di-framework/core/decorators';
 import type { AuditRepository } from '../../audit/domain/audit-entry.ts';
-import type {
-  RegisteredClient,
-  RegisteredClientRepository,
+import {
+  type RegisteredClient,
+  type RegisteredClientRepository,
+  usesClientSecret,
 } from '../../authorization/domain/models.ts';
 import type { DirectoryRepository } from '../../directory/domain/directory-repository.ts';
 import type { Organization } from '../../directory/domain/models.ts';
@@ -159,6 +160,12 @@ export class ClientAdminService {
     await this.policy.check(actorId, 'OAUTH_CLIENT_ROTATE_SECRET', {
       orgSlug: client.organizationSlug,
     });
+    // A public client (`none`) has no secret, as `OAuthService.rotate` answers for the JSON API.
+    // Storing a hash would not change how it authenticates, and the secret shown could never be
+    // used. Nothing is written or audited, and the auth method stays as registered.
+    if (!usesClientSecret(client)) {
+      return failure(409, 'Conflict', 'A public client has no secret.');
+    }
     const secret = Hashing.token();
     await this.clients.update(clientId, { secretHash: await this.passwords.hash(secret) });
     await this.audit.append({
