@@ -183,10 +183,12 @@ test('grants refuse a service connection that reaches another database', async (
     await elsewhere.close?.();
   }
   expect(await granted()).toEqual(NOTHING);
-  // The owner's transaction and its advisory lock ended with each refusal.
+  // The owner's transaction and its advisory lock ended with each refusal. `owner` has a single
+  // connection, so its backend pid scopes this to the locks it took, not the whole cluster's.
   expect(
     await owner.first<Record<string, unknown>>(
-      `SELECT count(*)::int AS held FROM pg_locks WHERE locktype = 'advisory'`,
+      `SELECT count(*)::int AS held FROM pg_locks
+       WHERE locktype = 'advisory' AND pid = pg_backend_pid()`,
     ),
   ).toEqual({ held: 0 });
 });
